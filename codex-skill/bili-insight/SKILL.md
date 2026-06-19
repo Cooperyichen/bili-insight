@@ -1,0 +1,26 @@
+---
+name: bili-insight
+description: Query a local bili-insight transcript and frame index through its read-only MCP server or CLI.
+---
+
+# bili-insight
+
+Use this skill when the user asks about an already-ingested public Bilibili video.
+
+1. Prefer the read-only MCP tools `status`, `search`, `segment`, and `frame`.
+2. Obtain the exact `video_id`; call `status` before broad exploration.
+3. Use `search` for exact concepts, then `segment` around relevant timestamps for context.
+4. Use `frame` when visual evidence matters. Report the returned absolute path and exact timestamp.
+5. Preserve transcript text exactly when quoting. Always state transcript provenance and source URL.
+6. Never claim a frame shows something without inspecting it. Never attempt ingestion, deletion, export, cookies, authentication, or restricted content through this skill.
+
+CLI fallback examples:
+
+```bash
+bili-insight status VIDEO_ID --json
+bili-insight search VIDEO_ID 'query' --json
+bili-insight segment VIDEO_ID --from 10 --to 30 --json
+bili-insight frame VIDEO_ID --at 15 --json
+```
+
+Configure MCP with command `bili-insight-mcp`; it uses `BILI_INSIGHT_DATA_DIR` or the XDG default.

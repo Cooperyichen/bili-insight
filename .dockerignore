@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.coverage
+.mypy_cache
+.ruff_cache
+dist
+*.egg-info
+compose.override.yaml
+*.md
+!README.md
+!LICENSE

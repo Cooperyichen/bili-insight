@@ -1,0 +1,52 @@
+name: bili-insight
+
+services:
+  app:
+    image: bili-insight:local
+    build:
+      context: .
+      target: runtime
+    environment:
+      BILI_INSIGHT_DATA_DIR: /data
+      BILI_INSIGHT_WORK_DIR: /tmp/bili-insight
+      BILI_INSIGHT_ALLOW_NON_LOOPBACK: "1"
+      BILI_INSIGHT_ASR_BACKEND: faster-whisper
+      BILI_INSIGHT_MAX_CONCURRENCY: "1"
+      BILI_INSIGHT_MAX_DISK_MB: "1536"
+      XDG_CACHE_HOME: /cache
+      HF_HOME: /models
+      HF_HUB_CACHE: /models/hub
+      OMP_NUM_THREADS: "4"
+      MALLOC_ARENA_MAX: "2"
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - bili-data:/data
+      - bili-models:/models
+      - bili-cache:/cache
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2g,uid=10001,gid=10001,mode=1770
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    init: true
+    restart: unless-stopped
+    cpus: "4.0"
+    mem_limit: 10g
+    mem_reservation: 2g
+    pids_limit: 512
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=4).read()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  bili-data:
+  bili-models:
+  bili-cache:

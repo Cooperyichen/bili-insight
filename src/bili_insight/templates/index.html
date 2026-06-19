@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>bili-insight</title><link rel="stylesheet" href="/static/app.css"></head>
+<body>
+<header><h1>bili-insight</h1><p>Local, searchable notes for public Bilibili videos.</p></header>
+<main>
+  <form action="/import" method="post" class="import"><label for="url">Public video URL</label><div><input id="url" name="url" type="url" required placeholder="https://www.bilibili.com/video/BV…"><button>Import</button></div><small>Selected part only. No cookies or restricted content.</small></form>
+  <section><h2>Library</h2><div id="library">
+  {% for video in videos %}<article data-id="{{ video.video_id }}"><div><h3>{{ video.title }}</h3><p><span class="state {{ video.status }}">{{ video.status }}</span> · {{ "%.0f"|format(video.progress * 100) }}% · {{ video.stage }} · {{ "%.1f"|format(video.duration) }}s</p>{% if video.error %}<p class="error">{{ video.error.message }}</p>{% endif %}</div><div class="actions"><button onclick="openVideo('{{ video.video_id }}')">Open</button><button class="danger" onclick="removeVideo('{{ video.video_id }}')">Delete</button></div></article>{% else %}<p class="empty">No imports yet.</p>{% endfor %}
+  </div></section>
+  <section id="viewer" hidden><div class="viewer-head"><div><h2 id="viewer-title">Video</h2><a id="source" target="_blank" rel="noreferrer">Source video</a></div><div><button onclick="exportVideo('markdown')">Markdown</button><button onclick="exportVideo('bundle')">Bundle</button></div></div><form id="search-form"><input id="search" placeholder="Search exact transcript text"><button>Search</button></form><div id="search-results"></div><h3>Frames</h3><div id="frames" class="frames"></div><h3>Transcript</h3><div id="timeline"></div></section>
+</main><script src="/static/app.js"></script>
+</body></html>

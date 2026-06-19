@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+dist/
+*.egg-info/
+
+# Local runtime state and ad-hoc exports. Production uses Docker volumes or XDG.
+/data/
+/models/
+/cache/
+/exports/
+/*.zip
+
+# Generated Codex handoff reports; maintained product documentation lives in docs/.
+/*-result.md
