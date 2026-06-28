@@ -186,7 +186,7 @@ The URL gate canonicalizes a narrow HTTPS allowlist and validates every short-li
 
 The pipeline is: normalize and probe → reject restricted or over-limit media → persist a queued manifest → download selected part → try creator tracks, automatic tracks, then ASR → extract interval plus scene-change candidates → global perceptual dHash deduplication → staged JSONL/VTT/overview/FTS persistence. Manifest stages make task failure and retry state inspectable. Search uses an FTS5 trigram index with a short-query fallback so Chinese substrings work.
 
-The stdio MCP server (`bili-insight-mcp`) exposes only `status`, `search`, `segment`, and `frame`; it cannot ingest, export, or delete. The bundled Codex skill is under `codex-skill/bili-insight/`; the Ubuntu installer copies it to `${CODEX_HOME:-~/.codex}/skills/bili-insight`.
+The stdio MCP server (`bili-insight-mcp`) exposes only `status`, `search`, `segment`, and `frame`; it cannot ingest, export, or delete. The bundled Codex skill is under `codex-skill/bili-insight/`; the Ubuntu installer copies it to `${CODEX_HOME:-~/.codex}/skills/bili-insight`. To install only the skill from an existing checkout, run `scripts/install-codex-skill.sh`. See `docs/agent-integration.md` for CLI-as-function-call and MCP result contracts.
 
 Example MCP configuration:
 
