@@ -21,7 +21,7 @@ The MCP server exposes only `status`, `search`, `segment`, and `frame`. It does 
 
 ## Series CLI workflow
 
-Series support is CLI-first. Use it when a user explicitly wants to discover or ingest a public playlist, Bilibili collection exposed by `yt-dlp`, or a conservative same-uploader title-clue series:
+Series support is CLI-first. Use it when a user explicitly wants to discover or ingest a public playlist, Bilibili collection exposed by `yt-dlp`, Bilibili single-video season exposed by the public season APIs, or a conservative same-uploader title-clue series:
 
 ```bash
 bili-insight series discover URL --json
@@ -30,6 +30,8 @@ bili-insight series status SERIES_ID --json
 bili-insight series export SERIES_ID --format markdown
 bili-insight series export SERIES_ID --format bundle
 ```
+
+For Bilibili single-video URLs, `series discover` falls back to `https://api.bilibili.com/x/web-interface/view` and `https://api.bilibili.com/x/polymer/web-space/seasons_archives_list` when the flat `yt-dlp` probe fails or has no entries. A successful fallback uses `discovery_method: "bilibili_season"` and canonical `https://www.bilibili.com/video/<bvid>` item URLs.
 
 `series ingest` calls the existing single-video ingest path for every discovered item. It does not add login, cookies, private/member-only media, comments, danmaku, live chat, or live stream support. If title-clue discovery cannot inspect a same-uploader listing exposed by `yt-dlp`, it returns `no_series_found`.
 

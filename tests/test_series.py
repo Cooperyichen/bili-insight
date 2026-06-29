@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bili_insight.config import Settings
+from bili_insight.errors import BiliError
 from bili_insight.models import Manifest
 from bili_insight.pipeline import Ingestor
 from bili_insight.security import normalize_url
@@ -15,6 +16,20 @@ from bili_insight.storage import Store
 class Result:
     def __init__(self, value):
         self.stdout = json.dumps(value)
+
+
+class HTTPResult:
+    def __init__(self, value):
+        self.value = value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def read(self, _limit):
+        return json.dumps(self.value).encode("utf-8")
 
 
 class SeriesTests(unittest.TestCase):
@@ -67,6 +82,68 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(result.manifest.platform, "bilibili")
         self.assertEqual(result.manifest.discovery_method, "explicit_playlist")
         self.assertEqual([item.source_url for item in result.items], ["https://www.bilibili.com/video/BV1xx411c7mD", "https://www.bilibili.com/video/BV1yy411c7mE?p=2"])
+
+    @patch("bili_insight.series.urllib.request.urlopen")
+    @patch("bili_insight.series.run")
+    def test_bilibili_flat_probe_412_falls_back_to_public_season_api(self, run, urlopen):
+        run.side_effect = BiliError("subprocess_failed", "yt-dlp failed", {"stderr": "HTTP Error 412: Precondition Failed"}, retryable=True)
+        urlopen.side_effect = [
+            HTTPResult({"code": 0, "data": {"title": "Video", "season_id": 422655, "owner": {"mid": 374243420, "name": "肥清哥哥"}}}),
+            HTTPResult({
+                "code": 0,
+                "data": {
+                    "meta": {"name": "合集·肥清哥哥"},
+                    "archives": [
+                        {"bvid": "BV135411R7ru", "title": "One"},
+                        {"bvid": "BV1xx411c7mD", "title": "Two"},
+                        {"bvid": "BV135411R7ru", "title": "Duplicate"},
+                    ],
+                },
+            }),
+        ]
+        result = SeriesManager(self.settings, self.store).discover("https://www.bilibili.com/video/BV135411R7ru")
+        self.assertFalse(result.no_series_found)
+        self.assertEqual(result.manifest.discovery_method, "bilibili_season")
+        self.assertEqual(result.manifest.title, "合集·肥清哥哥")
+        self.assertEqual([item.source_url for item in result.items], ["https://www.bilibili.com/video/BV135411R7ru", "https://www.bilibili.com/video/BV1xx411c7mD"])
+
+    @patch("bili_insight.series.urllib.request.urlopen")
+    @patch("bili_insight.series.run")
+    def test_bilibili_season_api_uses_default_limit_twenty(self, run, urlopen):
+        run.return_value = Result({"entries": []})
+        archives = [{"bvid": f"BV{index:010d}", "title": str(index)} for index in range(25)]
+        urlopen.side_effect = [
+            HTTPResult({"code": 0, "data": {"season_id": 422655, "owner": {"mid": 374243420}}}),
+            HTTPResult({"code": 0, "data": {"meta": {"name": "Season"}, "archives": archives}}),
+        ]
+        result = SeriesManager(self.settings, self.store).discover("https://www.bilibili.com/video/BV135411R7ru")
+        self.assertEqual(result.manifest.limit, 20)
+        self.assertEqual(len(result.items), 20)
+        self.assertEqual(result.items[-1].source_url, "https://www.bilibili.com/video/BV0000000019")
+
+    @patch("bili_insight.series.urllib.request.urlopen")
+    @patch("bili_insight.series.run")
+    def test_bilibili_missing_season_id_returns_no_series_found(self, run, urlopen):
+        run.side_effect = BiliError("subprocess_failed", "yt-dlp failed")
+        urlopen.return_value = HTTPResult({"code": 0, "data": {"title": "Video", "owner": {"mid": 374243420}}})
+        result = SeriesManager(self.settings, self.store).discover("https://www.bilibili.com/video/BV135411R7ru")
+        self.assertTrue(result.no_series_found)
+        self.assertEqual(result.reason, "no_bilibili_season")
+        self.assertEqual(result.items, [])
+        self.assertEqual(result.manifest.discovery_method, "bilibili_season")
+
+    @patch("bili_insight.series.urllib.request.urlopen")
+    @patch("bili_insight.series.run")
+    def test_bilibili_empty_archives_returns_no_series_entries(self, run, urlopen):
+        run.return_value = Result({"entries": []})
+        urlopen.side_effect = [
+            HTTPResult({"code": 0, "data": {"season_id": 422655, "owner": {"mid": 374243420}}}),
+            HTTPResult({"code": 0, "data": {"meta": {"name": "Season"}, "archives": []}}),
+        ]
+        result = SeriesManager(self.settings, self.store).discover("https://www.bilibili.com/video/BV135411R7ru")
+        self.assertTrue(result.no_series_found)
+        self.assertEqual(result.reason, "no_bilibili_season_entries")
+        self.assertEqual(result.items, [])
 
     @patch("bili_insight.series.run")
     def test_title_clue_matches_same_uploader_only(self, run):

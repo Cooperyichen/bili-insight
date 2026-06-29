@@ -13,7 +13,7 @@ Use this skill when the user asks about an already-ingested public Bilibili or Y
 4. Use `frame` when visual evidence matters. Report the returned absolute path and exact timestamp.
 5. Preserve transcript text exactly when quoting. Always state transcript provenance, platform when available, and source URL.
 6. Never claim a frame shows something without inspecting it. Never attempt deletion, cookies, authentication, or restricted content through this skill.
-7. For explicit public series work, use the CLI only: `series discover`, `series ingest`, `series status`, and `series export`. Series ingest reuses normal per-video ingest and does not support login-only, member-only, private, age-restricted, comments, danmaku, live chat, or live streams.
+7. For explicit public series work, use the CLI only: `series discover`, `series ingest`, `series status`, and `series export`. Bilibili single-video series discovery may fall back from `yt-dlp` flat metadata to Bilibili's public HTTPS season APIs and reports `discovery_method: "bilibili_season"` when successful. Series ingest reuses normal per-video ingest and does not support login-only, member-only, private, age-restricted, comments, danmaku, live chat, or live streams.
 
 CLI fallback examples:
 

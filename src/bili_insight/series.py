@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import urllib.error
+import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,12 +13,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from .config import Settings
 from .errors import BiliError
 from .models import SeriesItem, SeriesManifest
-from .pipeline import Ingestor, reject_restricted_metadata
+from .pipeline import Ingestor, reject_restricted_metadata, resolve_short_url
 from .process import run
 from .security import normalize_url
 from .storage import Store
 
 DEFAULT_SERIES_LIMIT = 20
+BILIBILI_API_HOST = "https://api.bilibili.com"
 
 
 @dataclass(frozen=True)
@@ -52,10 +55,15 @@ class SeriesManager:
         except BiliError:
             normalized = None
         if normalized and normalized.platform == "bilibili":
-            info = self._flat_probe(normalized.url)
-            items = _items_from_entries(info, normalized.platform, limit)
+            try:
+                info = self._flat_probe(normalized.url)
+                items = _items_from_entries(info, normalized.platform, limit)
+            except BiliError:
+                info = {}
+                items = []
             if items:
                 return self._persist_discovery(normalized.url, normalized.platform, "explicit_playlist", str(info.get("title") or "") or None, items, limit, no_series_found=False, reason=None)
+            return self._discover_bilibili_season(normalized, limit)
         return self._discover_title_clue(raw_url, limit)
 
     def ingest(self, raw_url: str, *, limit: int = DEFAULT_SERIES_LIMIT) -> dict:
@@ -151,6 +159,56 @@ class SeriesManager:
                 break
         return self._persist_discovery(normalized.url, normalized.platform, "title_clue", clue, items, limit, no_series_found=not items, reason=None if items else "no_matching_titles")
 
+    def _discover_bilibili_season(self, normalized, limit: int) -> SeriesDiscovery:
+        source = resolve_short_url(normalized, timeout=_api_timeout(self.settings)) if normalized.short else normalized
+        bvid = source.video_key or ""
+        if not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+            return self._persist_discovery(source.url, source.platform, "bilibili_season", None, [], limit, no_series_found=True, reason="no_bilibili_season")
+        view = self._bilibili_api_json("/x/web-interface/view", {"bvid": bvid}, referer=source.url)
+        data = _required_dict(view.get("data"), "view data")
+        owner = data.get("owner")
+        season_id = data.get("season_id")
+        if not season_id or not isinstance(owner, dict) or not owner.get("mid"):
+            return self._persist_discovery(source.url, source.platform, "bilibili_season", str(data.get("title") or "") or None, [], limit, no_series_found=True, reason="no_bilibili_season")
+        season = self._bilibili_api_json(
+            "/x/polymer/web-space/seasons_archives_list",
+            {"mid": str(owner["mid"]), "season_id": str(season_id), "page_num": "1", "page_size": "30"},
+            referer=source.url,
+        )
+        season_data = _required_dict(season.get("data"), "season data")
+        archives = season_data.get("archives")
+        if not isinstance(archives, list):
+            raise BiliError("metadata_invalid", "Bilibili season API returned invalid archives")
+        meta = season_data.get("meta") if isinstance(season_data.get("meta"), dict) else {}
+        title = str(meta.get("name") or meta.get("title") or data.get("title") or "") or None
+        items = _items_from_bilibili_archives(archives, limit)
+        return self._persist_discovery(source.url, source.platform, "bilibili_season", title, items, limit, no_series_found=not items, reason=None if items else "no_bilibili_season_entries")
+
+    def _bilibili_api_json(self, path: str, query: dict[str, str], *, referer: str) -> dict:
+        url = f"{BILIBILI_API_HOST}{path}?{urlencode(query)}"
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "bili-insight/0.1",
+                "Referer": referer,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=_api_timeout(self.settings)) as response:
+                raw = response.read(2_000_000)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise BiliError("bilibili_api_failed", "Bilibili public season API request failed", {"reason": str(exc)}, retryable=True) from exc
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BiliError("metadata_invalid", "Bilibili public season API returned invalid JSON") from exc
+        if not isinstance(value, dict):
+            raise BiliError("metadata_invalid", "Bilibili public season API returned invalid metadata")
+        if value.get("code") != 0:
+            raise BiliError("bilibili_api_failed", "Bilibili public season API returned an error", {"code": value.get("code"), "message": value.get("message")})
+        return value
+
     def _persist_discovery(self, source_url: str, platform: str, method: str, title: str | None, items: list[SeriesItem], limit: int, *, no_series_found: bool, reason: str | None) -> SeriesDiscovery:
         series_id = _series_id(platform, method, source_url, title or "")
         manifest = SeriesManifest(series_id, source_url, platform, method, title, len(items), limit, status="discovered")
@@ -201,6 +259,13 @@ def _clean_limit(limit: int) -> int:
     return min(max(value, 1), 500)
 
 
+def _api_timeout(settings: Settings) -> int:
+    try:
+        return min(max(int(settings.subprocess_timeout), 1), 30)
+    except (TypeError, ValueError):
+        return 30
+
+
 def _series_id(platform: str, method: str, source_url: str, title: str) -> str:
     digest = hashlib.sha256(f"{platform}\n{method}\n{source_url}\n{title}".encode("utf-8")).hexdigest()[:16]
     return f"{platform}_{method}_{digest}"
@@ -247,6 +312,32 @@ def _items_from_entries(info: dict, platform: str, limit: int) -> list[SeriesIte
         if len(items) >= limit:
             break
     return items
+
+
+def _items_from_bilibili_archives(archives: list, limit: int) -> list[SeriesItem]:
+    seen: set[str] = set()
+    items: list[SeriesItem] = []
+    for archive in archives:
+        if not isinstance(archive, dict):
+            continue
+        bvid = archive.get("bvid")
+        if not isinstance(bvid, str) or not re.fullmatch(r"BV[0-9A-Za-z]{10}", bvid):
+            continue
+        url = f"https://www.bilibili.com/video/{bvid}"
+        if url in seen:
+            continue
+        seen.add(url)
+        title = str(archive.get("title") or bvid)
+        items.append(SeriesItem(len(items) + 1, title, url))
+        if len(items) >= limit:
+            break
+    return items
+
+
+def _required_dict(value, label: str) -> dict:
+    if not isinstance(value, dict):
+        raise BiliError("metadata_invalid", f"Bilibili public season API returned invalid {label}")
+    return value
 
 
 def _entry_url(entry: dict, platform: str) -> str | None:
