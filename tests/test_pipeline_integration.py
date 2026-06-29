@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bili_insight.pipeline import Ingestor
+from bili_insight.pipeline import Ingestor, derive_video_id
 
 from bili_insight.config import Settings
 from bili_insight.errors import BiliError
@@ -19,6 +19,13 @@ class PipelineIntegrationTests(unittest.TestCase):
         self.ingestor = Ingestor(self.settings, Store(self.root))
 
     def tearDown(self): self.temp.cleanup()
+
+    def test_derive_video_id_keeps_bilibili_and_prefixes_youtube(self):
+        self.assertEqual(derive_video_id({"bvid": "BVfixture00"}, 1, "bilibili"), "BVfixture00")
+        self.assertEqual(derive_video_id({"id": "BVfixture00"}, 3, "bilibili"), "BVfixture00_p3")
+        self.assertEqual(derive_video_id({"id": "abcDEF123_4"}, 1, "youtube"), "yt_abcDEF123_4")
+        with self.assertRaises(BiliError):
+            derive_video_id({"id": "abc$EF123_4"}, 1, "youtube")
 
     @patch("bili_insight.pipeline.extract_frames", return_value=[{"timestamp":0.0,"path":"/tmp/fixture-frame.jpg"}])
     def test_offline_ingest_writes_complete_contract(self, frames):
@@ -38,7 +45,30 @@ class PipelineIntegrationTests(unittest.TestCase):
         self.ingestor.probe = lambda url: {"id":"BVqueued000", "title":"Fixture", "duration":10}
         prepared = self.ingestor.prepare("https://www.bilibili.com/video/BV1xx411c7mD")
         self.assertEqual(prepared.manifest.video_id, "BVqueued000")
+        self.assertEqual(prepared.manifest.platform, "bilibili")
         self.assertEqual(self.ingestor.store.load_manifest("BVqueued000").status, "queued")
+
+    def test_prepare_youtube_uses_shared_manifest_and_canonical_source(self):
+        self.ingestor.probe = lambda url: {"id":"abcDEF123_4", "title":"Fixture", "duration":10}
+        prepared = self.ingestor.prepare("https://youtu.be/abcDEF123_4?si=tracking")
+        self.assertEqual(prepared.manifest.video_id, "yt_abcDEF123_4")
+        self.assertEqual(prepared.manifest.platform, "youtube")
+        self.assertEqual(prepared.manifest.selected_part, 1)
+        self.assertEqual(prepared.manifest.source_url, "https://www.youtube.com/watch?v=abcDEF123_4")
+
+    @patch("bili_insight.pipeline.extract_frames", return_value=[{"timestamp":0.0,"path":"/tmp/fixture-frame.jpg"}])
+    def test_youtube_ingest_uses_shared_pipeline(self, frames):
+        self.ingestor.probe = lambda url: {"id":"abcDEF123_4", "title":"Fixture", "duration":10}
+        def download(url, work):
+            self.assertEqual(url.platform, "youtube")
+            path = work / "media.mp4"; path.write_bytes(b"fixture"); return path
+        self.ingestor._download = download
+        self.ingestor._transcript = lambda *args: ([Segment(1, 2, "youtube exact text", "automatic_subtitle")], "automatic_subtitle")
+        result = self.ingestor.ingest("https://www.youtube.com/shorts/abcDEF123_4?feature=share")
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(result.video_id, "yt_abcDEF123_4")
+        self.assertEqual(result.source_url, "https://www.youtube.com/watch?v=abcDEF123_4")
+        self.assertTrue((self.root / "yt_abcDEF123_4" / "search.sqlite3").exists())
 
     def test_prepare_does_not_overwrite_running_state(self):
         self.ingestor.probe = lambda url: {"id":"BVrunning00", "title":"Fixture", "duration":10}
@@ -67,6 +97,21 @@ class PipelineIntegrationTests(unittest.TestCase):
             self.ingestor.prepare("https://www.bilibili.com/video/BV1xx411c7mD")
         self.assertEqual(caught.exception.code, "restricted_content")
 
+    def test_prepare_rejects_youtube_live_or_restricted_metadata(self):
+        cases = [
+            {"id":"abcDEF123_4", "duration":10, "is_live": True},
+            {"id":"abcDEF123_4", "duration":10, "live_status": "is_upcoming"},
+            {"id":"abcDEF123_4", "duration":10, "live_status": "was_live"},
+            {"id":"abcDEF123_4", "duration":10, "availability": "needs_auth"},
+            {"id":"abcDEF123_4", "duration":10, "age_limit": 18},
+        ]
+        for info in cases:
+            with self.subTest(info=info):
+                self.ingestor.probe = lambda url, info=info: info
+                with self.assertRaises(BiliError) as caught:
+                    self.ingestor.prepare("https://www.youtube.com/watch?v=abcDEF123_4")
+                self.assertEqual(caught.exception.code, "restricted_content")
+
     @patch("bili_insight.pipeline.run")
     def test_broken_creator_subtitle_falls_through_to_automatic(self, runner):
         info = {
@@ -82,7 +127,7 @@ class PipelineIntegrationTests(unittest.TestCase):
                 if "--write-auto-subs" in args:
                     (work / "subtitle.zh.vtt").write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nautomatic exact\n")
             runner.side_effect = execute
-            segments, provenance = self.ingestor._transcript(info, normalize_url("https://www.bilibili.com/video/BV1xx411c7mD"), media, work)
+            segments, provenance = self.ingestor._transcript(info, normalize_url("https://www.youtube.com/watch?v=abcDEF123_4"), media, work)
         self.assertEqual(provenance, "automatic_subtitle")
         self.assertEqual(segments[0].text, "automatic exact")
 

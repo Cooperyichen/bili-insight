@@ -33,6 +33,7 @@ class Manifest:
     updated_at: str = ""
     error: dict[str, Any] | None = None
     task_history: list[dict[str, Any]] = field(default_factory=list)
+    platform: str = "bilibili"
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)

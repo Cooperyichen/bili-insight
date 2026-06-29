@@ -1,8 +1,8 @@
 # bili-insight
 
-`bili-insight` is a local FastAPI web UI and Typer CLI for indexing public Bilibili videos. It prefers creator subtitles, falls back to automatic captions, and finally transcribes audio. It stores an exact timestamped transcript, perceptually deduplicated scene/interval frames, an overview, and an SQLite FTS5 index.
+`bili-insight` is a local FastAPI web UI and Typer CLI for indexing public Bilibili and YouTube videos. It prefers creator subtitles, falls back to automatic captions, and finally transcribes audio. It stores an exact timestamped transcript, perceptually deduplicated scene/interval frames, an overview, and an SQLite FTS5 index.
 
-It intentionally supports only public `https://bilibili.com/video/...` and `https://b23.tv/...` links. It never uses cookies, credentials, private IP targets, arbitrary extractors, or restricted-content workarounds.
+It intentionally supports only public `https://bilibili.com/video/...`, `https://b23.tv/...`, `https://www.youtube.com/watch?v=...`, `https://m.youtube.com/watch?v=...`, `https://youtu.be/...`, and `https://www.youtube.com/shorts/...` links. It never uses cookies, credentials, private IP targets, arbitrary extractors, playlists, or restricted-content workarounds.
 
 ## Docker Compose deployment (recommended)
 
@@ -106,6 +106,7 @@ The HTTP layer also rejects non-loopback Host headers and cross-origin state-cha
 ```bash
 bili-insight serve --host 127.0.0.1 --port 8765
 bili-insight ingest 'https://www.bilibili.com/video/BV…?p=2' --json
+bili-insight ingest 'https://www.youtube.com/watch?v=VIDEO_ID' --json
 bili-insight status VIDEO_ID --json
 bili-insight search VIDEO_ID 'query' --json
 bili-insight segment VIDEO_ID --from 12.5 --to 40 --json
@@ -115,7 +116,7 @@ bili-insight export VIDEO_ID --format bundle
 bili-insight doctor --json
 ```
 
-`ingest` selects only the URL's `p` part (part 1 by default). Completed ingests are idempotent. Failed/running manifests retain stage history and may be retried; temporary media is deliberately re-created because it is always removed after either success or failure.
+For Bilibili, `ingest` selects only the URL's `p` part (part 1 by default). YouTube ingests always use part 1 and store IDs as `yt_<VIDEO_ID>`. Completed ingests are idempotent. Failed/running manifests retain stage history and may be retried; temporary media is deliberately re-created because it is always removed after either success or failure.
 
 ## JSON contracts
 
@@ -148,7 +149,7 @@ Transcript-bearing results contain the stable video id, normalized source URL, n
 }
 ```
 
-Provenance values are `creator_subtitle`, `automatic_subtitle`, `asr:faster-whisper`, or `asr:openai`. Search results add an FTS rank. Frame results include `requested_at`, the nearest exact extracted `timestamp`, exact nearby transcript text, provenance, and `frame_path`. Status includes `status`, `stage`, `progress`, limits-relevant duration, any structured error, and `task_history`. `POST /api/ingest` persists a queued task before returning HTTP 202 with its video ID and normalized source URL.
+Provenance values are `creator_subtitle`, `automatic_subtitle`, `asr:faster-whisper`, or `asr:openai`. Search results add an FTS rank. Frame results include `requested_at`, the nearest exact extracted `timestamp`, exact nearby transcript text, provenance, and `frame_path`. Status includes `status`, `stage`, `progress`, `platform`, limits-relevant duration, any structured error, and `task_history`. Older Bilibili manifests without `platform` load as `bilibili`. `POST /api/ingest` persists a queued task before returning HTTP 202 with its video ID and normalized source URL.
 
 ## Storage and configuration
 
@@ -239,4 +240,4 @@ Tests use local fixtures and mocks; they do not use live Bilibili, model downloa
 uv run pytest
 ```
 
-They cover URL/SSRF validation, subtitle precedence and parsing, FTS/storage, full mocked ingestion, cleanup on success and failure, structured subprocess errors, API, CLI, and MCP/CLI service consistency.
+They cover URL/SSRF validation, Bilibili and YouTube URL normalization, subtitle precedence and parsing, FTS/storage, full mocked ingestion, cleanup on success and failure, structured subprocess errors, API, CLI, and MCP/CLI service consistency.

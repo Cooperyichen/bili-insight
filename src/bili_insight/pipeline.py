@@ -64,11 +64,33 @@ def resolve_short_url(value: NormalizedURL, timeout: int = 10) -> NormalizedURL:
     raise BiliError("short_link_failed", "Short URL did not redirect")
 
 
-def derive_video_id(info: dict, selected_part: int) -> str:
-    base = re.sub(r"[^0-9A-Za-z_-]", "", str(info.get("bvid") or info.get("id") or ""))
+def derive_video_id(info: dict, selected_part: int, platform: str = "bilibili") -> str:
+    raw = str(info.get("bvid") or info.get("id") or "")
+    if platform == "youtube":
+        if not re.fullmatch(r"[0-9A-Za-z_-]{11}", raw):
+            raise BiliError("metadata_invalid", "Extractor returned no stable video id")
+        return f"yt_{raw}"
+    base = re.sub(r"[^0-9A-Za-z_-]", "", raw)
     if not base:
         raise BiliError("metadata_invalid", "Extractor returned no stable video id")
     return f"{base}_p{selected_part}" if selected_part != 1 else base
+
+
+def reject_restricted_metadata(info: dict, platform: str) -> None:
+    availability = info.get("availability")
+    allowed_availability = {None, "public", "unlisted"}
+    if availability not in allowed_availability:
+        raise BiliError("restricted_content", "Only public, unrestricted videos are accepted", {"availability": availability})
+    if platform == "youtube":
+        live_status = info.get("live_status")
+        if info.get("is_live") or info.get("was_live") or live_status not in (None, "not_live"):
+            raise BiliError("restricted_content", "Live, upcoming, and past-live YouTube videos are not accepted", {"live_status": live_status})
+        try:
+            age_limit = int(info.get("age_limit") or 0)
+        except (TypeError, ValueError):
+            age_limit = 0
+        if age_limit > 0:
+            raise BiliError("restricted_content", "Age-restricted YouTube videos are not accepted", {"age_limit": age_limit})
 
 
 class Ingestor:
@@ -98,26 +120,25 @@ class Ingestor:
     def prepare(self, raw_url: str) -> PreparedIngest:
         normalized = resolve_short_url(normalize_url(raw_url))
         info = self.probe(normalized)
+        reject_restricted_metadata(info, normalized.platform)
         try:
             duration = float(info.get("duration") or 0)
         except (TypeError, ValueError) as exc:
             raise BiliError("metadata_invalid", "Extractor returned an invalid duration") from exc
         if not math.isfinite(duration) or duration <= 0 or duration > self.settings.max_duration:
             raise BiliError("duration_limit", "Video duration is missing or exceeds the configured limit", {"duration": duration, "limit": self.settings.max_duration})
-        availability = info.get("availability")
-        if availability not in (None, "public", "unlisted"):
-            raise BiliError("restricted_content", "Only public, unrestricted videos are accepted", {"availability": availability})
-        video_id = derive_video_id(info, normalized.part)
+        video_id = derive_video_id(info, normalized.part, normalized.platform)
         try:
             manifest = self.store.load_manifest(video_id)
         except BiliError as exc:
             if exc.code != "not_found":
                 raise
-            manifest = Manifest(1, video_id, normalized.url, normalized.part, str(info.get("title") or video_id), duration)
+            manifest = Manifest(1, video_id, normalized.url, normalized.part, str(info.get("title") or video_id), duration, platform=normalized.platform)
             self.store.create(manifest)
         if manifest.status not in {"complete", "running"}:
             manifest.source_url = normalized.url
             manifest.selected_part = normalized.part
+            manifest.platform = normalized.platform
             manifest.title = str(info.get("title") or video_id)
             manifest.duration = duration
             manifest.status, manifest.stage, manifest.progress, manifest.error = "queued", "queued", 0, None
