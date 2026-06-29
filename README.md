@@ -180,13 +180,39 @@ Bundles contain only these durable artifacts—never temporary media. Relevant e
 | `BILI_INSIGHT_ASR_BACKEND` | `faster-whisper` |
 | `BILI_INSIGHT_WHISPER_MODEL` | `small` |
 
-## Architecture and security
+## Architecture
 
-The URL gate canonicalizes a narrow HTTPS allowlist and validates every short-link redirect. DNS must resolve only to globally routable addresses. `yt-dlp` receives only the canonical video URL with configuration ignored, playlists disabled, browser cookies disabled, and an age limit of zero. External programs receive argument arrays with `shell=False`; timeouts kill the entire subprocess group. Duration, disk, frame-count, process, download, and concurrency limits are configurable. Per-video file locks prevent CLI and web workers from clobbering the same work directory. A `finally` cleanup removes temporary video/audio/subtitle files on every path.
+`bili-insight` is a local-first Python application. The deployment boundary is the host or container: the web server listens on loopback, persistent data stays on local disk or Docker volumes, and only video metadata/media fetches plus optional OpenAI transcription leave the machine.
 
-The pipeline is: normalize and probe → reject restricted or over-limit media → persist a queued manifest → download selected part → try creator tracks, automatic tracks, then ASR → extract interval plus scene-change candidates → global perceptual dHash deduplication → staged JSONL/VTT/overview/FTS persistence. Manifest stages make task failure and retry state inspectable. Search uses an FTS5 trigram index with a short-query fallback so Chinese substrings work.
+```text
+Browser UI/API      CLI commands        stdio MCP tools
+      |                 |                    |
+      +-----------------+--------------------+
+                        |
+              bili_insight service layer
+                        |
+URL gate -> ingest pipeline -> storage artifacts -> search/read/export
+                        |
+        yt-dlp, ffmpeg, faster-whisper/OpenAI
+```
 
-The stdio MCP server (`bili-insight-mcp`) exposes only `status`, `search`, `segment`, and `frame`; it cannot ingest, export, or delete. The bundled Codex skill is under `codex-skill/bili-insight/`; the Ubuntu installer copies it to `${CODEX_HOME:-~/.codex}/skills/bili-insight`.
+| Area | Main files | Responsibility |
+|---|---|---|
+| Web/API | `src/bili_insight/api.py`, `templates/`, `static/` | FastAPI app, HTML UI, JSON endpoints, background ingest tasks |
+| CLI | `src/bili_insight/cli.py` | `serve`, `ingest`, `status`, `search`, `segment`, `frame`, `export`, and `doctor` commands |
+| MCP | `src/bili_insight/mcp.py` | Read-only stdio tools for agent access to existing indexes |
+| Ingest | `src/bili_insight/pipeline.py`, `subtitles.py`, `transcription.py`, `frames.py`, `process.py` | URL normalization/probing, media download, subtitle/ASR selection, frame extraction, subprocess isolation |
+| Storage | `src/bili_insight/storage.py`, `models.py`, `config.py` | Manifests, transcript files, frame paths, FTS5 index, settings and limits |
+
+All user-facing surfaces share the same service, storage, URL validation, and ingest pipeline. The pipeline is: normalize and probe -> reject restricted or over-limit media -> persist a queued manifest -> download the selected Bilibili part or YouTube video -> try creator tracks, automatic tracks, then ASR -> extract interval and scene-change frame candidates -> apply global perceptual dHash deduplication -> persist staged JSONL, VTT, overview, manifest, and FTS artifacts. Manifest stages keep failures and retries inspectable.
+
+Durable storage is one directory per video under `BILI_INSIGHT_DATA_DIR` and contains `manifest.json`, `transcript.jsonl`, `transcript.vtt`, `frames/*.jpg`, `overview.md`, and `search.sqlite3`. Temporary media lives under `BILI_INSIGHT_WORK_DIR` and is removed on success or failure. Docker Compose maps those boundaries to named volumes: `/data` for durable artifacts, `/models` for faster-whisper/Hugging Face model files, `/cache` for runtime caches, and a bounded tmpfs `/tmp` for work files.
+
+The runtime boundary is intentionally narrow. Compose publishes `127.0.0.1:8765:8765` while the container process listens on `0.0.0.0` only inside Docker; native runs reject non-loopback bind addresses. The container runs as UID/GID 10001 with a read-only root filesystem, no Linux capabilities, `no-new-privileges`, a bounded tmpfs, CPU/memory/process limits, and a healthcheck that verifies writable mounts.
+
+Safety controls are shared across web, CLI, and MCP reads. The URL gate canonicalizes a narrow HTTPS allowlist and validates Bilibili short-link redirects; YouTube watch, mobile watch, short-link, and Shorts URLs canonicalize to `https://www.youtube.com/watch?v=VIDEO_ID`. DNS must resolve only to globally routable addresses. `yt-dlp` receives only the canonical video URL with configuration ignored, playlists disabled, browser cookies disabled, and an age limit of zero. External programs receive argument arrays with `shell=False`, and timeouts kill the subprocess group. Duration, disk, frame-count, process, download, transcription, and concurrency limits are configurable. Per-video file locks prevent CLI and web workers from clobbering the same work directory. YouTube live, upcoming, past-live, age-restricted, private, member-only, login-only, and otherwise restricted extractor metadata is rejected before download.
+
+The stdio MCP server (`bili-insight-mcp`) exposes only `status`, `search`, `segment`, and `frame`; it cannot ingest, export, or delete. The bundled Codex skill is under `codex-skill/bili-insight/`; install it with `./scripts/install-codex-skill.sh` or through the Ubuntu installer, which copies it to `${CODEX_HOME:-~/.codex}/skills/bili-insight`. Agent setup notes are in `docs/agent-integration.md`.
 
 Example MCP configuration:
 
