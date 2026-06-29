@@ -1,8 +1,8 @@
 # bili-insight
 
-`bili-insight` is a local FastAPI web UI and Typer CLI for indexing public Bilibili and YouTube videos. It prefers creator subtitles, falls back to automatic captions, and finally transcribes audio. It stores an exact timestamped transcript, perceptually deduplicated scene/interval frames, an overview, and an SQLite FTS5 index.
+`bili-insight` is a local FastAPI web UI and Typer CLI for indexing public Bilibili and YouTube videos. It prefers creator subtitles, falls back to automatic captions, and finally transcribes audio. It stores an exact timestamped transcript, perceptually deduplicated scene/interval frames, an overview, and an SQLite FTS5 index. CLI series commands can discover public playlists/collections and then ingest each item through the same single-video pipeline.
 
-It intentionally supports only public `https://bilibili.com/video/...`, `https://b23.tv/...`, `https://www.youtube.com/watch?v=...`, `https://m.youtube.com/watch?v=...`, `https://youtu.be/...`, and `https://www.youtube.com/shorts/...` links. It never uses cookies, credentials, private IP targets, arbitrary extractors, playlists, or restricted-content workarounds.
+It intentionally supports only public `https://bilibili.com/video/...`, `https://b23.tv/...`, `https://www.youtube.com/watch?v=...`, `https://m.youtube.com/watch?v=...`, `https://youtu.be/...`, and `https://www.youtube.com/shorts/...` video links, plus explicit public YouTube playlist URLs for series discovery. It never uses cookies, credentials, private IP targets, arbitrary extractors, login-only content, member-only content, private videos, age-restricted content, region workarounds, comments, danmaku, live chat, or live streams.
 
 ## Docker Compose deployment (recommended)
 
@@ -113,10 +113,19 @@ bili-insight segment VIDEO_ID --from 12.5 --to 40 --json
 bili-insight frame VIDEO_ID --at 25 --json
 bili-insight export VIDEO_ID --format markdown
 bili-insight export VIDEO_ID --format bundle
+bili-insight series discover 'https://www.youtube.com/playlist?list=PLAYLIST_ID' --json
+bili-insight series discover 'https://www.youtube.com/watch?v=VIDEO_ID&list=PLAYLIST_ID' --json
+bili-insight series discover 'https://www.youtube.com/watch?v=VIDEO_ID' --json
+bili-insight series ingest URL --json --limit 20
+bili-insight series status SERIES_ID --json
+bili-insight series export SERIES_ID --format markdown
+bili-insight series export SERIES_ID --format bundle
 bili-insight doctor --json
 ```
 
 For Bilibili, `ingest` selects only the URL's `p` part (part 1 by default). YouTube ingests always use part 1 and store IDs as `yt_<VIDEO_ID>`. Completed ingests are idempotent. Failed/running manifests retain stage history and may be retried; temporary media is deliberately re-created because it is always removed after either success or failure.
+
+Series commands are CLI-first in this version. `series discover` supports explicit public YouTube playlists, YouTube watch URLs with `list=...`, and Bilibili collection/playlist metadata when `yt-dlp --flat-playlist` exposes entries. For an ordinary single video URL, `series discover` uses a conservative title-clue path: it probes the video, derives deterministic title tokens such as a shared episode prefix, and only inspects the same creator/uploader listing when `yt-dlp` metadata exposes one. If no creator listing is available, it returns `no_series_found` rather than inventing a collection. `series ingest` defaults to `--limit 20`, deduplicates URLs in apparent order, and invokes the existing per-video ingest path for each item.
 
 ## JSON contracts
 
@@ -151,6 +160,8 @@ Transcript-bearing results contain the stable video id, normalized source URL, n
 
 Provenance values are `creator_subtitle`, `automatic_subtitle`, `asr:faster-whisper`, or `asr:openai`. Search results add an FTS rank. Frame results include `requested_at`, the nearest exact extracted `timestamp`, exact nearby transcript text, provenance, and `frame_path`. Status includes `status`, `stage`, `progress`, `platform`, limits-relevant duration, any structured error, and `task_history`. Older Bilibili manifests without `platform` load as `bilibili`. `POST /api/ingest` persists a queued task before returning HTTP 202 with its video ID and normalized source URL.
 
+Series JSON results contain a stable `series` object and ordered `items`. Series manifests include `series_id`, `source_url`, `platform`, `discovery_method`, `title`, `item_count`, `limit`, timestamps, `status`, and any structured `error`. Items include `order`, `title`, `source_url`, `video_id` when ingested, `status`, and any structured `error`. The API remains single-video focused in this first version; series API endpoints are a follow-up.
+
 ## Storage and configuration
 
 Data defaults to `$XDG_DATA_HOME/bili-insight`, otherwise `~/.local/share/bili-insight`. Override with `BILI_INSIGHT_DATA_DIR`. Every video directory contains:
@@ -164,7 +175,18 @@ overview.md
 search.sqlite3
 ```
 
-Bundles contain only these durable artifacts—never temporary media. Relevant environment variables:
+Series artifacts live under `series/<series_id>/`:
+
+```text
+manifest.json
+items.jsonl
+overview.md
+combined.md
+```
+
+`overview.md` is a table of contents with per-video overview paths when available. `combined.md` concatenates readable per-video markdown in series order with headings and source URLs. Series bundle exports include the series artifacts and a JSON reference list for per-video artifacts; they do not copy temporary media.
+
+Bundles contain only durable artifacts—never temporary media. Relevant environment variables:
 
 | Variable | Default |
 |---|---:|
@@ -200,18 +222,18 @@ URL gate -> ingest pipeline -> storage artifacts -> search/read/export
 | Area | Main files | Responsibility |
 |---|---|---|
 | Web/API | `src/bili_insight/api.py`, `templates/`, `static/` | FastAPI app, HTML UI, JSON endpoints, background ingest tasks |
-| CLI | `src/bili_insight/cli.py` | `serve`, `ingest`, `status`, `search`, `segment`, `frame`, `export`, and `doctor` commands |
+| CLI | `src/bili_insight/cli.py` | `serve`, `ingest`, `status`, `search`, `segment`, `frame`, `export`, `series ...`, and `doctor` commands |
 | MCP | `src/bili_insight/mcp.py` | Read-only stdio tools for agent access to existing indexes |
 | Ingest | `src/bili_insight/pipeline.py`, `subtitles.py`, `transcription.py`, `frames.py`, `process.py` | URL normalization/probing, media download, subtitle/ASR selection, frame extraction, subprocess isolation |
 | Storage | `src/bili_insight/storage.py`, `models.py`, `config.py` | Manifests, transcript files, frame paths, FTS5 index, settings and limits |
 
-All user-facing surfaces share the same service, storage, URL validation, and ingest pipeline. The pipeline is: normalize and probe -> reject restricted or over-limit media -> persist a queued manifest -> download the selected Bilibili part or YouTube video -> try creator tracks, automatic tracks, then ASR -> extract interval and scene-change frame candidates -> apply global perceptual dHash deduplication -> persist staged JSONL, VTT, overview, manifest, and FTS artifacts. Manifest stages keep failures and retries inspectable.
+All single-video user-facing surfaces share the same service, storage, URL validation, and ingest pipeline. The pipeline is: normalize and probe -> reject restricted or over-limit media -> persist a queued manifest -> download the selected Bilibili part or YouTube video -> try creator tracks, automatic tracks, then ASR -> extract interval and scene-change frame candidates -> apply global perceptual dHash deduplication -> persist staged JSONL, VTT, overview, manifest, and FTS artifacts. Manifest stages keep failures and retries inspectable. Series support is deliberately outside the video processing path: it discovers ordered video URLs with flat `yt-dlp` metadata, writes series artifacts, and calls the same per-video ingest behavior for each item.
 
 Durable storage is one directory per video under `BILI_INSIGHT_DATA_DIR` and contains `manifest.json`, `transcript.jsonl`, `transcript.vtt`, `frames/*.jpg`, `overview.md`, and `search.sqlite3`. Temporary media lives under `BILI_INSIGHT_WORK_DIR` and is removed on success or failure. Docker Compose maps those boundaries to named volumes: `/data` for durable artifacts, `/models` for faster-whisper/Hugging Face model files, `/cache` for runtime caches, and a bounded tmpfs `/tmp` for work files.
 
 The runtime boundary is intentionally narrow. Compose publishes `127.0.0.1:8765:8765` while the container process listens on `0.0.0.0` only inside Docker; native runs reject non-loopback bind addresses. The container runs as UID/GID 10001 with a read-only root filesystem, no Linux capabilities, `no-new-privileges`, a bounded tmpfs, CPU/memory/process limits, and a healthcheck that verifies writable mounts.
 
-Safety controls are shared across web, CLI, and MCP reads. The URL gate canonicalizes a narrow HTTPS allowlist and validates Bilibili short-link redirects; YouTube watch, mobile watch, short-link, and Shorts URLs canonicalize to `https://www.youtube.com/watch?v=VIDEO_ID`. DNS must resolve only to globally routable addresses. `yt-dlp` receives only the canonical video URL with configuration ignored, playlists disabled, browser cookies disabled, and an age limit of zero. External programs receive argument arrays with `shell=False`, and timeouts kill the subprocess group. Duration, disk, frame-count, process, download, transcription, and concurrency limits are configurable. Per-video file locks prevent CLI and web workers from clobbering the same work directory. YouTube live, upcoming, past-live, age-restricted, private, member-only, login-only, and otherwise restricted extractor metadata is rejected before download.
+Safety controls are shared across web, CLI, and MCP reads. The URL gate canonicalizes a narrow HTTPS allowlist and validates Bilibili short-link redirects; YouTube watch, mobile watch, short-link, and Shorts URLs canonicalize to `https://www.youtube.com/watch?v=VIDEO_ID` for ordinary ingest. DNS must resolve only to globally routable addresses. Single-video `yt-dlp` calls receive only the canonical video URL with configuration ignored, playlists disabled, browser cookies disabled, and an age limit of zero. Series discovery uses flat playlist metadata only, never cookies or arbitrary page scraping. External programs receive argument arrays with `shell=False`, and timeouts kill the subprocess group. Duration, disk, frame-count, process, download, transcription, and concurrency limits are configurable. Per-video file locks prevent CLI and web workers from clobbering the same work directory. YouTube live, upcoming, past-live, age-restricted, private, member-only, login-only, and otherwise restricted extractor metadata is rejected before download.
 
 The stdio MCP server (`bili-insight-mcp`) exposes only `status`, `search`, `segment`, and `frame`; it cannot ingest, export, or delete. The bundled Codex skill is under `codex-skill/bili-insight/`; install it with `./scripts/install-codex-skill.sh` or through the Ubuntu installer, which copies it to `${CODEX_HOME:-~/.codex}/skills/bili-insight`. Agent setup notes are in `docs/agent-integration.md`.
 
