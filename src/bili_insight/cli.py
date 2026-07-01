@@ -16,10 +16,13 @@ from . import __version__
 from .config import Settings
 from .errors import BiliError
 from .pipeline import Ingestor
+from .series import DEFAULT_SERIES_LIMIT, SeriesManager
 from .service import InsightService
 from .storage import Store
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+series_app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
+app.add_typer(series_app, name="series")
 
 
 def _components():
@@ -91,6 +94,40 @@ def export_command(video_id: str, format: Annotated[str, typer.Option("--format"
         manifest = service.store.load_manifest(video_id)
         path = service.export(video_id, format, output)
         _print({"ok": True, "video_id": video_id, "source_url": manifest.source_url, "format": format, "path": str(path)})
+    _guard(action)
+
+
+@series_app.command("discover")
+def series_discover(url: str, json_output: Annotated[bool, typer.Option("--json")] = False):
+    def action():
+        settings, store, _ = _components()
+        result = SeriesManager(settings, store).discover(url)
+        _print(result.as_dict(), json_output)
+    _guard(action)
+
+
+@series_app.command("ingest")
+def series_ingest(url: str, json_output: Annotated[bool, typer.Option("--json")] = False, limit: int = DEFAULT_SERIES_LIMIT):
+    def action():
+        settings, store, _ = _components()
+        _print(SeriesManager(settings, store).ingest(url, limit=limit), json_output)
+    _guard(action)
+
+
+@series_app.command("status")
+def series_status(series_id: str, json_output: Annotated[bool, typer.Option("--json")] = False):
+    def action():
+        settings, store, _ = _components()
+        _print(SeriesManager(settings, store).status(series_id), json_output)
+    _guard(action)
+
+
+@series_app.command("export")
+def series_export(series_id: str, format: Annotated[str, typer.Option("--format")], output: Path | None = None):
+    def action():
+        settings, store, _ = _components()
+        path = SeriesManager(settings, store).export(series_id, format, output)
+        _print({"ok": True, "series_id": series_id, "format": format, "path": str(path)})
     _guard(action)
 
 

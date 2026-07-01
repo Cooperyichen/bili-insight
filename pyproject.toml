@@ -1,7 +1,7 @@
 [project]
 name = "bili-insight"
 version = "0.1.0"
-description = "Private local indexing, transcription, and search for public Bilibili videos"
+description = "Private local indexing, transcription, and search for public Bilibili and YouTube videos"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = "MIT"

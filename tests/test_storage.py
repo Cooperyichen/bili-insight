@@ -32,6 +32,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(result["source_url"], self.manifest.source_url)
         self.assertEqual(stat.S_IMODE((folder / "transcript.jsonl").stat().st_mode), 0o600)
 
+    def test_loads_old_manifest_without_platform(self):
+        folder = self.store.video_dir("BVlegacy")
+        folder.mkdir()
+        (folder / "manifest.json").write_text(json.dumps({
+            "schema_version": 1,
+            "video_id": "BVlegacy",
+            "source_url": "https://www.bilibili.com/video/BV1xx411c7mD",
+            "selected_part": 1,
+        }))
+        self.assertEqual(self.store.load_manifest("BVlegacy").platform, "bilibili")
+
     def test_search_supports_short_and_long_cjk_substrings(self):
         frame = self.store.video_dir("BVtest") / "frames" / "000002.000.jpg"
         self.store.write_transcript(self.manifest, [Segment(0, 2, "这是一个准确的中文字幕测试", "creator_subtitle", "zh", str(frame))])
