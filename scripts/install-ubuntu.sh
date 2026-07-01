@@ -70,9 +70,7 @@ UMask=0077
 WantedBy=default.target
 EOF
 
-SKILL_DIR="${CODEX_HOME:-$HOME/.codex}/skills/bili-insight"
-mkdir -p "$SKILL_DIR"
-cp "$APP_DIR/codex-skill/bili-insight/SKILL.md" "$SKILL_DIR/SKILL.md"
+"$APP_DIR/scripts/install-codex-skill.sh"
 
 systemctl --user daemon-reload
 systemctl --user enable bili-insight.service
